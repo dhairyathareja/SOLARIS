@@ -12,6 +12,7 @@ import {
 function formatInr(val) {
   if (val == null) return '—';
   const num = Number(val);
+  if (!Number.isFinite(num)) return '—';
   if (num >= 100000) {
     return `₹${(num / 100000).toFixed(2)}L`;
   }
@@ -49,22 +50,41 @@ export default function SolarDashboard() {
 
   if (!result) return null;
 
-  // Real data mapping based on previous backend outputs
-  const sysSize = result.system_kwp || result.system_size_kw || 1.7;
-  const panels = result.num_panels || result.panels_required || 5;
-  const annualGen = result.annual_gen_kwh || result.annual_generation_kwh || 2394.7;
-  const offset = result.grid_offset_pct || result.grid_offset_percentage || 99.8; 
-  const directSavings = result.financial?.direct_use_savings || 7014;
-  const exportSavings = result.financial?.export_savings || 3808;
-  const payback = result.financial?.payback_years || result.payback_years || 9.5;
-  const npv = result.financial?.npv || result.npv_25_years || 11823;
-  const irr = result.financial?.irr || result.irr_percentage || 9.4;
-  const co2 = result.financial?.co2_offset_kg || result.co2_offset_kg || 1968;
+  // Map data directly from API response shape (finalizeResponse in api/node/routes/analyze.js)
+  const sysSize = result.system_kwp || 0;
+  const panels = result.num_panels || 0;
+  const annualGen = result.annual_gen_kwh || 0;
+  const annualConsumption = result.annual_consumption_kwh || 0;
+  const offset = result.grid_offset_pct || 0;
 
+  // Financial data from result.financial
+  const financial = result.financial || {};
+  const capex = financial.capex || 0;
+  const directSavings = financial.direct_use_savings || 0;
+  const exportSavings = financial.export_savings || 0;
+  const totalAnnualSavings = financial.total_annual_savings || 0;
+  const omCost = financial.om_cost || 0;
+  const netAnnualBenefit = financial.net_annual_benefit || 0;
+  const payback = financial.payback_years || 0;
+  const npv = financial.npv || 0;
+  const irr = financial.irr || 0;
+  const co2 = financial.co2_offset_kg || 0;
+
+  // Load profile data
+  const loadProfile = result.load_profile || {};
+  const selfRatio = loadProfile.self_consumption_ratio || financial.self_consumption_ratio || 0;
+  const exportRatio = loadProfile.export_ratio || financial.export_ratio || 0;
+  const tariffPerUnit = result.tariff_per_unit || 0;
+  const tariffCategory = result.tariff_category || loadProfile.tariff_category || 'domestic';
+
+  // Chart data
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const hist = result?.monthly_consumption_kwh || result?.forecast?.historical || result?.historical || [150, 180, 210, 250, 310, 340, 320, 290, 260, 210, 170, 160];
-  const fcast = result?.forecast?.forecast_monthly_kwh || result?.forecast?.projected || hist.map(val => val * 1.05);
-  const gen = result?.monthly_generation_kwh || result?.forecast?.generation || result?.generation || hist.map(val => val * 0.85);
+  const hist = result.monthly_consumption_kwh || [];
+  const forecast = result.forecast || {};
+  const fcast = forecast.forecast_monthly_kwh || hist.map(val => Math.round(val * 1.05));
+  const gen = result.monthly_gen_kwh || [];
+  const trendLabel = forecast.trend || 'stable';
+  const trendPct = Number(forecast.annual_change_pct || 0).toFixed(1);
 
   const genVsConsData = MONTHS.map((month, i) => ({
     month,
@@ -73,10 +93,8 @@ export default function SolarDashboard() {
     consumption: Math.round(hist[i] || 0),
   }));
 
-  const selfRatio = result.load_profile?.self_consumption_ratio || 0.365;
-  const exportRatio = result.load_profile?.export_ratio || 0.635;
-  const tariffPerUnit = result.tariff_per_unit || 8.00;
-  const tariffCategory = result.tariff_category || result.load_profile?.tariff_category || 'domestic';
+  // Rooftop check
+  const rooftopCheck = result.rooftop_check || {};
 
   const kpis = [
       { label: "SYSTEM CAPACITY", value: `${sysSize} kWp`, dot: "bg-orange-500" },
@@ -90,6 +108,12 @@ export default function SolarDashboard() {
       { label: "IRR", value: `${irr}%`, dot: "bg-indigo-400" },
       { label: "CO₂ OFFSET", value: `${co2.toLocaleString()} kg/yr`, dot: "bg-emerald-400" },
   ];
+
+  const trendDisplay = trendLabel === 'increasing'
+    ? `Consumption trending +${trendPct}%/year`
+    : trendLabel === 'decreasing'
+      ? `Consumption trending ${trendPct}%/year`
+      : 'Consumption stable';
 
    const generatedPointsForReport = reportPoints.length
       ? reportPoints
@@ -111,21 +135,43 @@ export default function SolarDashboard() {
     setReportDone(false);
     setReportText('');
     try {
-      // Stubbing the stream so the UI functions directly even if backend is slow
-      let sentences = [
-         "Based on the analysis of your rooftop dimensions and electrical load profile, the proposed 8.5 kWp system will offset approximately 85% of your grid dependency.",
-         "The financial model indicates an internal rate of return (IRR) of 18.5%, achieving payback within 4.2 years.",
-         "We recommend proceeding with Tier-1 bifacial modules to maximize yield given the shadow geometries detected on your roof.",
-         "Year-1 savings are estimated at ₹63,200, insulating your facility from projected regional tariff hikes of 4% per annum."
-      ];
-      for(let s of sentences) {
-         await new Promise(r => setTimeout(r, 600));
-         setReportText(prev => prev + " " + s);
+      const response = await fetch('/api/generate-report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(result),
+      });
+
+      if (!response.ok || !response.body) {
+        throw new Error('Failed to start report generation.');
       }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { done: streamDone, value } = await reader.read();
+        if (streamDone) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+
+        for (const line of lines) {
+          if (!line.startsWith('data: ')) continue;
+          const token = line.replace('data: ', '');
+          if (token.trim() === '[DONE]') {
+            setReportDone(true);
+            continue;
+          }
+          setReportText((prev) => prev + token);
+        }
+      }
+
       setReportDone(true);
     } catch (err) {
       console.error(err);
-      setReportText("Error generating dossier protocol...");
+      setReportText("Error generating report. Please try again.");
     } finally {
       setReportLoading(false);
     }
@@ -150,9 +196,16 @@ export default function SolarDashboard() {
            </button>
        </header>
 
+       {/* Rooftop constraint warning */}
+       {rooftopCheck.status === 'constrained' && rooftopCheck.warning && (
+           <div className="glass-card border-l-[3px] border-l-yellow-500 p-4 mb-6 text-yellow-300 font-sans font-medium tracking-wide text-sm">
+               {rooftopCheck.warning}
+           </div>
+       )}
+
        <div ref={containerRef} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 flex-1">
            
-           {/* Metric Cards - 10 Grid matching previous UI */}
+           {/* Metric Cards */}
            {kpis.map((kpi, i) => (
                <div key={i} className="glass-card p-4 sm:p-6 flex flex-col justify-between group hover:border-sol-gold/30 transition-colors relative overflow-hidden bg-sol-void/60">
                    <div className={`absolute top-4 right-4 w-1.5 h-1.5 rounded-full ${kpi.dot} shadow-[0_0_8px_currentColor] opacity-70 group-hover:opacity-100 transition-opacity`} />
@@ -183,7 +236,7 @@ export default function SolarDashboard() {
                 </ResponsiveContainer>
               </div>
               <div className="font-sans font-medium tracking-wide text-sm font-medium text-sol-muted mt-4 flex items-center gap-2">
-                 <span className="text-blue-400">→</span> Consumption stable
+                 <span className="text-blue-400">→</span> {trendDisplay}
               </div>
            </div>
 
@@ -216,11 +269,11 @@ export default function SolarDashboard() {
                </div>
            </div>
 
-           {/* Financial Summary Top Bar before Execution Report */}
+           {/* Financial Summary Bar -- uses real computed values */}
            <div className="col-span-1 md:col-span-2 lg:col-span-4 glass-card mt-4 bg-sol-void/60 p-6 flex flex-wrap justify-between gap-6 border-b-2 border-b-sol-border border-t-0 border-x-0 rounded-none">
               <div className="flex flex-col">
                  <span className="font-sans font-medium tracking-wide text-base font-semibold text-sol-muted uppercase mb-1">CAPEX</span>
-                 <span className="font-sans font-semibold tracking-normal text-lg text-sol-corona">₹93,697</span>
+                 <span className="font-sans font-semibold tracking-normal text-lg text-sol-corona">{formatInr(capex)}</span>
               </div>
               <div className="flex flex-col">
                  <span className="font-sans font-medium tracking-wide text-base font-semibold text-sol-muted uppercase mb-1">DIRECT SAVINGS</span>
@@ -232,7 +285,7 @@ export default function SolarDashboard() {
               </div>
               <div className="flex flex-col">
                  <span className="font-sans font-medium tracking-wide text-base font-semibold text-sol-gold uppercase mb-1">TOTAL SAVINGS/YR</span>
-                 <span className="font-sans font-semibold tracking-normal text-lg text-sol-gold">₹10,822</span>
+                 <span className="font-sans font-semibold tracking-normal text-lg text-sol-gold">{formatInr(totalAnnualSavings)}</span>
               </div>
               <div className="flex flex-col">
                  <span className="font-sans font-medium tracking-wide text-base font-semibold text-sol-gold uppercase mb-1">25-YEAR NPV</span>
@@ -342,12 +395,20 @@ export default function SolarDashboard() {
                   <div>{String(tariffCategory).toUpperCase()}</div>
                </div>
                <div className="print-kpi-item">
+                  <div className="print-muted">CAPEX</div>
+                  <div>{formatInr(capex)}</div>
+               </div>
+               <div className="print-kpi-item">
                   <div className="print-muted">Direct Savings</div>
                   <div>{formatInr(directSavings)}</div>
                </div>
                <div className="print-kpi-item">
                   <div className="print-muted">Export Savings</div>
                   <div>{formatInr(exportSavings)}</div>
+               </div>
+               <div className="print-kpi-item">
+                  <div className="print-muted">Total Annual Savings</div>
+                  <div>{formatInr(totalAnnualSavings)}</div>
                </div>
                <div className="print-kpi-item">
                   <div className="print-muted">Payback Period</div>

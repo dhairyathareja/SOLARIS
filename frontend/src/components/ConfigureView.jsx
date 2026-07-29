@@ -13,7 +13,7 @@ export default function ConfigureView() {
   const [address, setAddress] = useState('');
   const [geoResult, setGeoResult] = useState(null);
   
-  const [mode, setMode] = useState('direct'); // 'direct', 'calc', 'measure'
+  const [mode, setMode] = useState('direct'); // 'direct', 'calc'
   
   const [directArea, setDirectArea] = useState('');
   
@@ -26,7 +26,8 @@ export default function ConfigureView() {
   const [obsSolar, setObsSolar] = useState(false);
 
   const [calculating, setCalculating] = useState(false);
-  const [loadingStep, setLoadingStep] = useState(0); // 0=GEOCODING... 1=FETCHING NASA... 2=FORECASTING... 3=SIZING...
+  const [loadingStep, setLoadingStep] = useState(0);
+  const [error, setError] = useState(null);
   const loadingMessages = [
      "GEOCODING ADDRESS...",
      "FETCHING NASA DATA...",
@@ -55,12 +56,9 @@ export default function ConfigureView() {
          if (obsTank) obs += 8;
          if (obsStair) obs += 12;
          if (obsSolar) obs += 3;
-         obs += (parseInt(obsAC) || 0) * 4; // 8m2 for 2 implies 4 each
+         obs += (parseInt(obsAC) || 0) * 4;
 
          area = Math.max(0, (gross * mult) - obs);
-     } else if (mode === 'measure') {
-         // Placeholder for the self-measure output
-         area = 194; 
      }
 
      setUsableArea(Math.round(area));
@@ -87,36 +85,55 @@ export default function ConfigureView() {
           navigate('/upload');
           return;
       }
-      
-      setCalculating(true);
-      
-      for(let i=0; i<loadingMessages.length; i++) {
-          setLoadingStep(i);
-          await new Promise(r => setTimeout(r, 1200));
+
+      if (!address || address.trim().length < 3) {
+          setError('Please enter a valid building address.');
+          return;
       }
 
-      // Mock calculation result since we're just updating UI
-      const result = {
-         rooftop_check: { status: "ok" }, // "ok" or "constrained"
-         system_size_kw: 8.5,
-         panels_required: 22,
-         annual_generation_kwh: 12500,
-         grid_offset_percentage: 85,
-         annual_savings_rs: 63200,
-         payback_years: 4.2,
-         npv_25_years: 1250000,
-         irr_percentage: 18.5,
-         co2_offset_kg: 8500,
-         forecast: {
-             trend: "increasing",
-             months: ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"],
-             historical: billData.monthly_consumption,
-             projected: billData.monthly_consumption.map(v => v * 1.1),
-             generation: billData.monthly_consumption.map(v => v * 0.9 + (Math.random()*100))
-         }
-      };
+      setCalculating(true);
+      setError(null);
 
-      navigate('/results', { state: { result } });
+      // Start loading animation in background
+      let stepIndex = 0;
+      setLoadingStep(0);
+      const stepInterval = setInterval(() => {
+          stepIndex++;
+          if (stepIndex < loadingMessages.length) {
+              setLoadingStep(stepIndex);
+          }
+      }, 2000);
+
+      try {
+          const response = await fetch('/api/calculate', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                  address: address.trim(),
+                  monthly_units: billData.monthly_consumption,
+                  tariff_per_unit: billData.tariff_per_unit,
+                  tariff_category: billData.category || 'domestic',
+                  rooftop_sqm: usableArea,
+                  estimation_method: mode,
+                  discom_name: billData.discom || null,
+              }),
+          });
+
+          clearInterval(stepInterval);
+
+          if (!response.ok) {
+              const errorData = await response.json().catch(() => ({}));
+              throw new Error(errorData.detail || errorData.error || `Calculation failed (${response.status})`);
+          }
+
+          const result = await response.json();
+          navigate('/results', { state: { result } });
+      } catch (err) {
+          clearInterval(stepInterval);
+          console.error('Calculate error:', err);
+          setError(err.message || 'Calculation failed. Please check your inputs and try again.');
+          setCalculating(false);
+      }
   };
 
   return (
@@ -141,11 +158,6 @@ export default function ConfigureView() {
                 onChange={e => setAddress(e.target.value)}
                 className="w-full bg-transparent border-b-2 border-sol-border focus:border-sol-gold text-sol-corona font-sans font-semibold tracking-normal text-lg pb-2 outline-none transition-colors"
              />
-             {address.length > 5 && (
-                 <div className="absolute right-0 top-0 h-full flex items-center text-sol-gold font-sans font-medium tracking-wide text-sm font-medium opacity-0 animate-fade-in pointer-events-none" style={{animationFillMode: 'forwards'}}>
-                     📍 Location matched
-                 </div>
-             )}
          </div>
       </div>
 
@@ -252,15 +264,22 @@ export default function ConfigureView() {
           </div>
       </div>
 
+      {/* Error display */}
+      {error && (
+          <div className="glass-card border-l-[3px] border-l-red-500 p-4 text-red-400 font-sans font-medium tracking-wide text-sm">
+              {error}
+          </div>
+      )}
+
       <div className="mt-16 flex justify-center relative z-30">
           {!calculating ? (
               <button 
                   onClick={handleCalculate}
-                  disabled={usableArea <= 0}
-                  className={`w-full max-w-sm border py-5 transition-all duration-300 relative group overflow-hidden backdrop-blur-md ${usableArea > 0 ? 'border-sol-gold hover:shadow-[0_0_24px_rgba(255,180,0,0.3)] bg-sol-void/90 cursor-pointer' : 'border-sol-border bg-sol-void/80 opacity-70 cursor-not-allowed'}`}
+                  disabled={usableArea <= 0 || !address.trim()}
+                  className={`w-full max-w-sm border py-5 transition-all duration-300 relative group overflow-hidden backdrop-blur-md ${usableArea > 0 && address.trim() ? 'border-sol-gold hover:shadow-[0_0_24px_rgba(255,180,0,0.3)] bg-sol-void/90 cursor-pointer' : 'border-sol-border bg-sol-void/80 opacity-70 cursor-not-allowed'}`}
               >
-                  <div className={`absolute inset-0 bg-sol-gold transform -translate-x-[101%] ${usableArea > 0 ? 'group-hover:translate-x-0' : ''} transition-transform duration-500 ease-power3 z-0`} />
-                  <span className={`relative z-10 font-sans font-bold tracking-widest text-base font-medium md:text-base ${usableArea > 0 ? 'text-sol-gold group-hover:text-sol-void drop-shadow-md group-hover:drop-shadow-none' : 'text-sol-muted'}`}>
+                  <div className={`absolute inset-0 bg-sol-gold transform -translate-x-[101%] ${usableArea > 0 && address.trim() ? 'group-hover:translate-x-0' : ''} transition-transform duration-500 ease-power3 z-0`} />
+                  <span className={`relative z-10 font-sans font-bold tracking-widest text-base font-medium md:text-base ${usableArea > 0 && address.trim() ? 'text-sol-gold group-hover:text-sol-void drop-shadow-md group-hover:drop-shadow-none' : 'text-sol-muted'}`}>
                      CALCULATE MY SOLAR PLAN →
                   </span>
               </button>
