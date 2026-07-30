@@ -7,9 +7,12 @@ services:
       - "8000:8000"
     volumes:
       - ./api/node:/app
+      - /app/node_modules
     environment:
       - PYTHON_SERVICE_URL=http://python:5000
-    command: npm start
+    command: npm run dev
+    depends_on:
+      - python
 
   python:
     build: ./api/python
@@ -17,7 +20,7 @@ services:
       - "5000:5000"
     volumes:
       - ./api/python:/app
-    command: uvicorn main:app --host 0.0.0.0 --port 5000
+    command: uvicorn main:app --host 0.0.0.0 --port 5000 --reload
 
   frontend:
     build: ./frontend
@@ -31,3 +34,4 @@ services:
     command: npm run dev -- --host
     depends_on:
       - node
+
