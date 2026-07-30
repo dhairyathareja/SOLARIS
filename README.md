@@ -12,7 +12,7 @@ Solaris delivers end-to-end solar energy estimation by automating the transition
 
 ## Key Features
 
-- **Automated Bill Parsing**: Extracts monthly electrical consumption, tariff rates, and utility account data directly from uploaded bill imagery using Claude multimodal vision capabilities.
+- **Automated Bill Parsing**: Extracts monthly electrical consumption, tariff rates, and utility account data directly from uploaded bill imagery using Tesseract.js OCR with structured regex-based field extraction.
 - **Geospatial & Climate Data Integration**: Resolves physical property locations via OpenStreetMap Nominatim and queries NASA POWER historical Global Horizontal Irradiance (GHI) datasets for location-specific solar yield predictions.
 - **Advanced Sizing Engine**: Determines optimal system capacity (kWp), estimated annual generation (kWh), grid offset percentages, and rooftop surface area feasibility constraints.
 - **Financial Analytics**: Computes capital expenditure (CAPEX), operational maintenance (OPEX), cumulative net savings, Net Present Value (NPV), Internal Rate of Return (IRR), and financial payback period.
@@ -57,9 +57,9 @@ Solaris uses a microservices topology containerized with Docker:
 | Layer | Technologies |
 | :--- | :--- |
 | **Frontend UI** | React 18, Vite, Three.js, React Three Fiber, GSAP, Recharts, Tailwind CSS, Lucide React, jsPDF |
-| **API Gateway** | Node.js, Express, Axios, Multer, Dotenv |
+| **API Gateway** | Node.js, Express, Axios, Multer, Mongoose, Tesseract.js, Dotenv |
 | **Compute Engine** | Python 3.10+, FastAPI, Uvicorn, NumPy, NumPy-Financial |
-| **Third-Party Services** | Anthropic Claude Vision API, NASA POWER API, OpenStreetMap Nominatim |
+| **Third-Party Services** | NASA POWER API, OpenStreetMap Nominatim, Tesseract OCR |
 | **Database** | MongoDB 7 |
 | **Infrastructure** | Docker, Docker Compose, Nginx |
 
@@ -70,34 +70,40 @@ Solaris uses a microservices topology containerized with Docker:
 ```
 Solaris/
 ├── api/
-│   ├── node/                   # Docker environment for Node API
-│   ├── python/                 # Python Compute Microservice
-│   │   ├── forecasting.py      # Monthly demand prediction algorithm
-│   │   ├── load_profile.py     # Tariff archetype load profile handler
-│   │   ├── main.py             # FastAPI entry point & endpoints
-│   │   ├── solar_engine.py     # Numerical sizing & financial algorithms
-│   │   ├── tests/              # Pytest test suite
-│   │   ├── Dockerfile          # Container configuration for Python service
-│   │   └── requirements.txt    # Python package dependencies
-│   ├── routes/                 # Express API router handlers
-│   │   └── analyze.js          # Bill analysis and sizing endpoints
-│   ├── services/               # Node gateway service integrations
-│   │   ├── claudeClient.js     # Anthropic vision API client
-│   │   ├── geocoding.js        # OpenStreetMap Nominatim geocoder
-│   │   ├── nasaPower.js        # NASA POWER API client
-│   │   └── solarEngine.js      # Fallback / gateway calculation module
-│   ├── package.json            # Node backend dependencies & scripts
-│   └── server.js               # Node server bootstrap file
+│   ├── node/                       # Node.js API Gateway
+│   │   ├── routes/
+│   │   │   └── analyze.js          # Bill parsing, orchestration, report endpoints
+│   │   ├── services/
+│   │   │   ├── db.js               # MongoDB schemas and connection helpers
+│   │   │   ├── geocode.js          # OpenStreetMap Nominatim geocoder
+│   │   │   ├── nasa.js             # NASA POWER API irradiance client
+│   │   │   ├── ocr.js              # Tesseract.js OCR text extraction
+│   │   │   ├── parser.js           # Bill text regex parser (DISCOM, tariff, units)
+│   │   │   └── reportGenerator.js  # Investment advisory narrative builder
+│   │   ├── tests/                  # Jest test suite
+│   │   ├── Dockerfile              # Container configuration for Node service
+│   │   ├── package.json            # Node backend dependencies & scripts
+│   │   └── server.js               # Express server bootstrap with CORS & DB init
+│   └── python/                     # Python Compute Microservice
+│       ├── forecasting.py          # Monthly demand prediction algorithm
+│       ├── load_profile.py         # Tariff archetype load profile handler
+│       ├── main.py                 # FastAPI entry point & endpoints
+│       ├── solar_engine.py         # Numerical sizing & financial algorithms
+│       ├── tests/                  # Pytest test suite
+│       ├── Dockerfile              # Container configuration for Python service
+│       └── requirements.txt        # Python package dependencies
 ├── frontend/
 │   ├── src/
-│   │   ├── components/         # UI components (Upload, 3D Canvas, Charts, Dashboard)
-│   │   ├── pages/              # Primary application views
-│   │   ├── App.jsx             # React entry component
-│   │   └── index.css           # Global stylesheet & Tailwind directives
-│   ├── Dockerfile              # Development frontend Dockerfile
-│   ├── Dockerfile.prod         # Production multi-stage Nginx Dockerfile
-│   ├── package.json            # Frontend JavaScript dependencies
-│   └── vite.config.js          # Vite build configuration
+│   │   ├── components/             # UI components (Upload, 3D Canvas, Charts, Dashboard)
+│   │   ├── context/                # React context providers (CanvasContext)
+│   │   ├── pages/                  # Primary application views
+│   │   ├── shaders/                # GLSL vertex/fragment shaders for 3D particles
+│   │   ├── App.jsx                 # React entry component with routing
+│   │   └── index.css               # Global stylesheet & Tailwind directives
+│   ├── Dockerfile                  # Development frontend Dockerfile
+│   ├── Dockerfile.prod             # Production multi-stage Nginx Dockerfile
+│   ├── package.json                # Frontend JavaScript dependencies
+│   └── vite.config.js              # Vite build configuration
 ├── docker-compose.yml          # Local development stack orchestration
 ├── docker-compose.prod.yml     # Production multi-container composition
 ├── nginx.conf                  # Nginx edge server configuration
@@ -136,7 +142,7 @@ cp .env.example .env
 | `MONGODB_URI` | Connection URI for MongoDB database instance | `mongodb://mongo:27017/solaris` |
 | `CORS_ORIGINS` | Allowed origins for cross-origin resource sharing | `http://localhost:5173` |
 | `VITE_API_PROXY_TARGET` | Proxy target used by Vite development server | `http://node:8000` |
-| `ANTHROPIC_API_KEY` | API Key for Claude vision bill extraction (Optional) | `sk-ant-...` |
+
 
 ---
 
@@ -148,8 +154,8 @@ To start the full development stack with hot-reloading and volume mounts:
 
 ```bash
 # Clone the repository
-git clone https://github.com/your-org/solaris.git
-cd solaris
+git clone https://github.com/dhairyathareja/Solaris.git
+cd Solaris
 
 # Launch services in foreground
 docker compose up --build
@@ -177,8 +183,8 @@ The application will be accessible on standard Web HTTP Port `80` (or configured
 
 ```bash
 cd api/python
-python3 -m venv venv
-source venv/bin/activate
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn main:app --host 0.0.0.0 --port 5000 --reload
 ```
@@ -186,7 +192,7 @@ uvicorn main:app --host 0.0.0.0 --port 5000 --reload
 #### 2. Node Gateway API Setup
 
 ```bash
-cd api
+cd api/node
 npm install
 npm run dev
 ```
@@ -209,25 +215,31 @@ npm run dev
 - **Endpoint**: `GET /api/health`
 - **Response**: `{"status": "ok"}`
 
-#### 2. Analyze Utility Bill
+#### 2. Analyze Utility Bill (OCR)
 - **Endpoint**: `POST /api/analyze-bill`
 - **Content-Type**: `multipart/form-data`
-- **Payload**: File field `file` (Image format: JPG, PNG, WebP, GIF)
-- **Response**: Extracted utility information, monthly unit breakdown, and estimated tariff details.
+- **Payload**: File field `files` (up to 12 images; JPG, PNG, WebP, GIF)
+- **Response**: Extracted monthly units, tariff, DISCOM, session ID, and parse confidence.
 
-#### 3. Sizing & Financial Calculation
+#### 3. Sizing and Financial Calculation
 - **Endpoint**: `POST /api/calculate`
 - **Content-Type**: `application/json`
 - **Payload Schema**:
 ```json
 {
-  "address": "123 Solar Way, California, USA",
+  "address": "Sector 17, Chandigarh, India",
   "monthly_units": [350, 420, 390, 410, 500, 550, 600, 580, 490, 430, 380, 360],
-  "tariff_per_unit": 0.15,
-  "tariff_category": "residential",
+  "tariff_per_unit": 8.50,
+  "tariff_category": "domestic",
   "rooftop_sqm": 120
 }
 ```
+
+#### 4. Executive Report Generation (SSE Stream)
+- **Endpoint**: `POST /api/generate-report`
+- **Content-Type**: `application/json`
+- **Payload**: The full calculation result object from `/api/calculate`.
+- **Response**: Server-Sent Events stream of report text tokens, terminated by `[DONE]`.
 
 ---
 
@@ -305,4 +317,4 @@ This project is licensed under the terms of the MIT License. Refer to the [LICEN
 
 - **NASA POWER Project**: Solar irradiance datasets provided by the NASA Prediction Of Worldwide Energy Resources (POWER) project.
 - **OpenStreetMap**: Geocoding services powered by Nominatim OpenStreetMap data.
-- **Anthropic**: Multimodal vision support powered by Claude APIs.
+- **Tesseract.js**: Open-source OCR engine used for electricity bill text extraction.
